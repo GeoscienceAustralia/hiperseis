@@ -36,11 +36,13 @@ def setup_logger(name, log_file=None, level=logging.INFO, propagate=False):
     handler = None
     if(log_file):
         handler = logging.FileHandler(log_file, mode='w')
+    else:
+        handler = logging.StreamHandler()  # default stderr
     # end if
 
     formatter = ConditionalFormatter('%(asctime)s %(levelname)s %(message)s')
 
-    logger = logging.getLogger(name+log_file if log_file else '')
+    logger = logging.getLogger(name+log_file if log_file else name)
     logger.setLevel(level)
     if (handler is not None):
         handler.setFormatter(formatter)

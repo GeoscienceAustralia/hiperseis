@@ -32,6 +32,8 @@ from shutil import rmtree
 from collections import defaultdict
 from seismic.misc import split_list
 from seismic.misc import setup_logger
+from seismic.misc_p import parallel_abort
+from obspy.core import UTCDateTime
 
 paper_size_A4 = (8.27, 11.69)  # inches
 DEFAULT_HK_SOLN_LABEL = 'global'
@@ -250,6 +252,10 @@ CONTEXT_SETTINGS = dict(help_option_names=['-h', '--help'])
               help='RFs for particular stations can be restricted to a given range of angular distance. Parameters '
                    'are specified as a space-separated triplet: station-name min-dist max-dist. Note that this '
                    'parameter can be repeated for multiple stations')
+@click.option('--filter-by-origin-time', default=None, type=(str, str, str), show_default=False, multiple=True,
+              help='RFs for particular stations can be restricted to a given range of origin times. Parameters '
+                   'are specified as a space-separated triplet: station-name start-time end-time, '
+                   'e.g. BK24 2024-01-01 2024-06-01. Note that this parameter can be repeated for multiple stations')
 @click.option('--hk-vp', type=float, default=rf_stacking.DEFAULT_Vp, show_default=True,
               help='Value to use for Vp (crustal P-wave velocity [km/s]) for H-k stacking')
 @click.option('--hk-weights', type=(float, float, float), default=(0.5, 0.4, 0.1), show_default=True,
@@ -272,7 +278,7 @@ CONTEXT_SETTINGS = dict(help_option_names=['-h', '--help'])
               help='Sort traces by baz|onset; default is by baz.')
 def main(input_file, output_file, network_list='*', station_list='*', merge_stations_file=None, event_mask_folder='',
          relax_sanity_checks=False, apply_simple_quality_filter=False, apply_similarity_filter=False,
-         min_slope_ratio=-1, force_dereverberate=None, filter_by_distance=None,
+         min_slope_ratio=-1, force_dereverberate=None, filter_by_distance=None, filter_by_origin_time=None,
          hk_vp=rf_stacking.DEFAULT_Vp, hk_weights=rf_stacking.DEFAULT_WEIGHTS,
          hk_solution_labels=DEFAULT_HK_SOLN_LABEL, depth_colour_range=(20, 70),
          hk_hpf_freq=None, hk_hpf_after_dereverberation=False, disable_semblance_weighting=False,
@@ -304,6 +310,7 @@ def main(input_file, output_file, network_list='*', station_list='*', merge_stat
     tempdir = None
     fd_sta_list = []
     filter_by_distance_dict = defaultdict(list)
+    filter_by_otime_dict = defaultdict(list)
     if(rank == 0):
         # retrieve all available hdf_keys
         proc_hdfkeys = get_obspyh5_index(input_file, seeds_only=True)
@@ -321,24 +328,42 @@ def main(input_file, output_file, network_list='*', station_list='*', merge_stat
             # end for
             return matches_found
         # end func
+
         # parse --force-dereverberate
         if(force_dereverberate is not None):
             fd_sta_list = re.findall('\S+', force_dereverberate)
-            assert len(fd_sta_list), 'Invalid station list for triggering forced dereverberation. Aborting..'
+            if(len(fd_sta_list) == 0): parallel_abort('Invalid station list for triggering forced dereverberation. '
+                                                      'Aborting..')
             for fd_sta in fd_sta_list:
                 matches_found = match_stations(fd_sta, proc_hdfkeys)
-                if(len(matches_found) == 0): assert 0, 'Station {} not found. Aborting..'.format(fd_sta)
+                if(len(matches_found) == 0): parallel_abort('Station {} not found. Aborting..'.format(fd_sta))
             # end for
         # end if
+
         # parse --filter-by-distance
         if(filter_by_distance is not None):
             for row in filter_by_distance:
                 fd_sta, min_dist, max_dist = row
                 matches_found = match_stations(fd_sta, proc_hdfkeys)
-                if(len(matches_found) == 0): assert 0, 'Station {} not found. Aborting..'.format(fd_sta)
-                if(min_dist > max_dist): assert 0, 'Invalid parameters for station {}: min_dist > max_dist ' \
-                                                   'Aborting..'.format(fd_sta)
+                if(len(matches_found) == 0): parallel_abort('Station {} not found. Aborting..'.format(fd_sta))
+                if(min_dist > max_dist): parallel_abort('Invalid parameters for station {}: min_dist > max_dist. '
+                                                        'Aborting..'.format(fd_sta))
                 filter_by_distance_dict[fd_sta] = [min_dist, max_dist]
+            # end for
+        # end if
+
+        # parse --filter-by-origin-time
+        if(filter_by_origin_time is not None):
+            for row in filter_by_origin_time:
+                ft_sta, origin_st, origin_et = row
+                origin_st = UTCDateTime(origin_st)
+                origin_et = UTCDateTime(origin_et)
+                matches_found = match_stations(ft_sta, proc_hdfkeys)
+                if(len(matches_found) == 0): parallel_abort('Station {} not found. Aborting..'.format(ft_sta))
+                if(origin_st > origin_et): parallel_abort('Invalid parameters for station {}: '
+                                                          'origin-start-time > origin-end-time. '
+                                                          'Aborting..'.format(ft_sta))
+                filter_by_otime_dict[ft_sta] = [origin_st, origin_et]
             # end for
         # end if
 
@@ -357,6 +382,7 @@ def main(input_file, output_file, network_list='*', station_list='*', merge_stat
     proc_hdfkeys = comm.bcast(proc_hdfkeys, root=0)
     fd_sta_list = comm.bcast(fd_sta_list, root=0)
     filter_by_distance_dict = comm.bcast(filter_by_distance_dict, root=0)
+    filter_by_otime_dict = comm.bcast(filter_by_otime_dict, root=0)
 
     pbar = tqdm.tqdm(total=len(proc_hdfkeys[rank]))
 
@@ -529,6 +555,23 @@ def main(input_file, output_file, network_list='*', station_list='*', merge_stat
                 # end if
 
                 ###############################################################################
+                # Restrict RFs by origin-times if specified
+                ###############################################################################
+                if st in filter_by_otime_dict.keys():
+                    origin_st, origin_et = filter_by_otime_dict[st]
+
+                    before = len(rf_stream)
+                    rf_stream = rf_util.filter_by_origin_time(rf_stream, origin_st, origin_et)
+                    after = len(rf_stream)
+                    log.info('{}: ({}/{}) traces dropped using event origin time filter..'.format(nsl,
+                                                                                                  before-after,
+                                                                                                  before))
+                    if(after == 0):
+                        log.warning("Filter-by-origin-time has removed all traces for {}.".format(nsl))
+                    # end if
+                # end if
+
+                ###############################################################################
                 # Apply amplitude filter
                 ###############################################################################
                 if apply_simple_quality_filter:
@@ -627,7 +670,8 @@ def main(input_file, output_file, network_list='*', station_list='*', merge_stat
                     [tr for tr in rf_stream_raw if tr.stats.event_id in events]).sort([sort_by])
                 t_stream = rf.RFStream(
                     [tr for tr in transverse_data if tr.stats.event_id in events]).sort([sort_by])
-                assert len(t_stream) == num_traces or not t_stream
+                if (len(t_stream) == num_traces or not t_stream): pass
+                else: parallel_abort("Number of R and T traces don't match for station: {}. Aborting..")
 
                 ############################################
                 # Plot psd
@@ -810,7 +854,9 @@ def main(input_file, output_file, network_list='*', station_list='*', merge_stat
                                                      [station_coords, sediment_station_coords],
                                                      [os.path.splitext(output_file)[0] + '.csv',
                                                       os.path.splitext(output_file)[0] + '.sed.csv'])):
-            assert len(result_hk) == len(result_coords)
+            if(len(result_hk) != len(result_coords)):
+                parallel_abort("Number of H-k results and station coordinates don't match. Aborting..")
+            # end if
 
             if(len(result_hk) == 0): continue
 
