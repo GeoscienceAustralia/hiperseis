@@ -374,6 +374,8 @@ def plot_hk_stack(k_grid, h_grid, hk_stack, title=None, save_file=None, num=None
     plt.minorticks_on()
     plt.xlim(np.min(k_grid), np.max(k_grid))
     plt.ylim(np.min(h_grid), np.max(h_grid))
+    plt.minorticks_on()
+    plt.grid(True, which="both", alpha=0.2)
 
     if num is not None:
         xl = plt.xlim()
@@ -476,6 +478,8 @@ def plot_k_vp_stack(ax, k_grid, vp_grid, stack, title=None, num=None,
     ax.tick_params(axis='both', which='major', labelsize=14)
     ax.set_xlim(np.min(k_grid), np.max(k_grid))
     ax.set_ylim(np.min(vp_grid), np.max(vp_grid))
+    ax.minorticks_on()
+    ax.grid(True, which="both", alpha=0.2)
 
     if num is not None:
         xl = ax.get_xlim()
@@ -487,18 +491,18 @@ def plot_k_vp_stack(ax, k_grid, vp_grid, stack, title=None, num=None,
     # end if
 # end func
 
-def plot_k_vp_solution_point(ax, k, Vp, idx):
+def plot_k_vp_solution_point(ax, k, Vp, idx, alpha=1):
     ax.scatter(k, Vp, s=20, marker='+', c='k')
 
     xl = ax.get_xlim()
     x = np.mean(np.array(ax.get_xlim()))
-    ax.text(x, Vp, r"$\kappa_{}$={:.3f}, $V_p{}$={:.3f}".format(idx, k, idx, Vp),
+    ax.text(x, Vp+0.01, r"$\kappa_{}$={:.3f}, $V_{{p{}}}$={:.3f}".format(idx, k, idx, Vp),
             color="#000000", fontsize=12, horizontalalignment='left',
-            clip_on=False)
+            clip_on=False, alpha=alpha)
 # end func
 
-def plot_h_estimate(ax, h_grid, stack, H, idx, title=None):
-    ax.plot(stack, h_grid)
+def plot_h_estimate(ax, h_grid, stack, H, idx, title=None, alpha=1):
+    ax.plot(stack, h_grid, alpha=alpha)
     if title is not None:
         ax.set_title(title, fontsize=16)
     ax.tick_params(axis='both', which='major', labelsize=14)
@@ -508,10 +512,10 @@ def plot_h_estimate(ax, h_grid, stack, H, idx, title=None):
     x = np.mean(np.array(ax.get_xlim()))
     ax.text(x, H + 0.5, r"$H_{}$={:.3f}".format(idx, H),
             color="#000000", fontsize=12, horizontalalignment='left',
-            clip_on=False)
+            clip_on=False, alpha=alpha)
 
     xmax = stack[np.argmin(np.fabs(h_grid - H))]
-    ax.hlines(y=H, xmin=np.min(stack), xmax=xmax, linestyle='--', color='grey')
+    ax.hlines(y=H, xmin=np.min(stack), xmax=xmax, linestyle='--', color='grey', alpha=alpha)
 # end func
 
 def plot_iir_filter_response(filter_band_hz, sampling_rate_hz, corners):

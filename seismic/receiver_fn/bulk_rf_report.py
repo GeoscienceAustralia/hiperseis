@@ -34,6 +34,7 @@ from seismic.misc import split_list
 from seismic.misc import setup_logger
 from seismic.misc_p import parallel_abort
 from obspy.core import UTCDateTime
+from scipy.interpolate import RegularGridInterpolator
 
 paper_size_A4 = (8.27, 11.69)  # inches
 DEFAULT_HK_SOLN_LABEL = 'global'
@@ -823,18 +824,40 @@ def main(input_file, output_file, network_list='*', station_list='*', merge_stat
                     # estimate k and Vp
                     result = rf_stacking.estimate_k_vp(rf_stream)
                     if(result is not None):
-                        soln, k_grid, vp_grid, stack, ntraces_used = result
-                        rf_plot_utils.plot_k_vp_stack(axes[0], k_grid, vp_grid, stack, num=ntraces_used)
+                        soln, k_grid, vp_grid, k_vp_stack, ntraces_used = result
+                        rf_plot_utils.plot_k_vp_stack(axes[0], k_grid, vp_grid, k_vp_stack, num=ntraces_used)
 
                         soln_list = []
-                        for idx, (k, Vp) in enumerate(soln):
+                        idx = 0
+                        for (k, Vp) in soln:
                             rf_plot_utils.plot_k_vp_solution_point(axes[0], k, Vp, idx)
 
-                            hlist, h_grid, stack = rf_stacking.estimate_H(rf_stream, k, Vp, num_estimates=1)
+                            hlist, h_grid, h_stack = rf_stacking.estimate_H(rf_stream, k, Vp, num_estimates=1)
                             if(len(hlist)):
-                                rf_plot_utils.plot_h_estimate(axes[1], h_grid, stack, hlist[0], idx)
+                                rf_plot_utils.plot_h_estimate(axes[1], h_grid, h_stack, hlist[0], idx)
                                 soln_list.append([k, Vp, hlist[0]])
                             # end if
+                            idx += 1
+                        # end for
+
+                        # plot estimates for a number of example Vp
+                        eVp_list = [6.2, 6.5, 6.8]
+
+                        k_g_1d = k_grid[0, :]
+                        vp_g_1d = vp_grid[:, 0]
+                        interp = RegularGridInterpolator((vp_g_1d, k_g_1d), k_vp_stack, method="linear")
+                        for eVp in eVp_list:
+                            qpoints = np.array([np.ones(k_g_1d.shape)*eVp, k_g_1d]).T
+                            ek = k_g_1d[np.argmax(interp(qpoints))]
+
+                            rf_plot_utils.plot_k_vp_solution_point(axes[0], ek, eVp, idx, alpha=0.4)
+
+                            hlist, h_grid, h_stack = rf_stacking.estimate_H(rf_stream, ek, eVp, num_estimates=1)
+                            if (len(hlist)):
+                                rf_plot_utils.plot_h_estimate(axes[1], h_grid, h_stack, hlist[0], idx, alpha=0.4)
+                                soln_list.append([ek, eVp, hlist[0]])
+                            # end if
+                            idx += 1
                         # end for
 
                         k_vp_h_soln[nsl] = list(itertools.chain.from_iterable(soln_list)) # k0, Vp0, H0, k1, Vp1, H1 ...
@@ -919,7 +942,7 @@ def main(input_file, output_file, network_list='*', station_list='*', merge_stat
 
             df = pd.DataFrame.from_dict(result_hk, orient='index')
             colnames = [('k{}'.format(i), 'H{}'.format(i)) for i in range((len(df.columns) - 2)//2)]
-            colnames = ['Longitude', 'Latitude'] + list(itertools.chain.from_iterable(colnames))
+            colnames = ['Lon', 'Lat'] + list(itertools.chain.from_iterable(colnames))
             df.columns = colnames
             df.index.name = 'Station'
 
@@ -935,17 +958,17 @@ def main(input_file, output_file, network_list='*', station_list='*', merge_stat
 
                 # Append ntraces, delayed, dereverberated
                 df['ntraces'] = df.index.map(ntraces_dict)
-                df['is_delayed'] = df.index.map(delayed_dict)
-                df['has_reverb'] = df.index.map(dereverberated_dict)
+                df['delayed'] = df.index.map(delayed_dict)
+                df['reverb'] = df.index.map(dereverberated_dict)
             # end if
 
             # write formatted csv file (not currently supported by pandas)
             hcolnames = ['Station'] + list(df.columns)
 
-            hformatter = '{:>15s}, ' + ', '.join(['{:>12s}']*len(hcolnames[1:])) + '\n'
-            lineformatter = '{:>15s}, ' + ', '.join(['{:>12.3f}']*len(hcolnames[1:-3])) + \
-                            ', {:>12}, ' + \
-                            ', '.join(["{!s:>12}"]*2) + '\n'
+            hformatter = '{:>12s}, ' + ', '.join(['{:>8s}']*len(hcolnames[1:])) + '\n'
+            lineformatter = '{:>12s}, ' + ', '.join(['{:>8.3f}']*len(hcolnames[1:-3])) + \
+                            ', {:>8}, ' + \
+                            ', '.join(["{!s:>8}"]*2) + '\n'
 
             header = hformatter.format(*hcolnames)
             with open(fname, 'w+') as fh:
