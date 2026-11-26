@@ -96,7 +96,7 @@ def _rf_layout_A4(fig):
 def _produce_hk_stacking(channel_data, Vp=rf_stacking.DEFAULT_Vp,
                          weighting=rf_stacking.DEFAULT_WEIGHTS,
                          semblance_weighted=True, labelling=DEFAULT_HK_SOLN_LABEL,
-                         depth_colour_range=(20, 70), log=None):
+                         depth_colour_range=(20, 70), preferred_solutions=None, log=None):
     """Helper function to produce H-k stacking figure."""
 
     k_grid, h_grid, hk_stack = rf_stacking.compute_hk_stack(channel_data,
@@ -107,10 +107,12 @@ def _produce_hk_stacking(channel_data, Vp=rf_stacking.DEFAULT_Vp,
                                                             root_order=2,
                                                             semblance_weighted=semblance_weighted)
 
+    net = channel_data[0].stats.network
     sta = channel_data[0].stats.station
     loc = channel_data[0].stats.location
     channel = channel_data[0].stats.channel
     num = len(channel_data)
+    nsl = '.'.join([net, sta, loc])
     slc = '.'.join([sta, loc, channel])
     title = r'{} (traditional H-$\kappa$ stack)'.format(slc)
 
@@ -153,18 +155,50 @@ def _produce_hk_stacking(channel_data, Vp=rf_stacking.DEFAULT_Vp,
 
         return t1, t2, t3
     # end func
+
+    p_array = np.array([trc.stats.slowness / rf_stacking.DEG2KM for trc in channel_data])
+    p_mean = np.mean(p_array)
+    p_std = np.std(p_array)
+
+    hp = kp = None
+    has_preferred_solution = False
+    preferred_solution_plotted = False
+    if(preferred_solutions is not None):
+        if(nsl in preferred_solutions.keys()):
+            hp, kp = preferred_solutions[nsl]
+            has_preferred_solution = True
+        # end if
+    # end if
+
+    # plot computed solutions
     for i, (k, h) in enumerate(soln):
+        idx = i
+        if(has_preferred_solution):
+            if(np.allclose(h, hp, atol=1e-3) and np.allclose(k, kp, atol=1e-3)):
+                preferred_solution_plotted = True
+                idx = 'p'
+            # end if
+        # end if
+
         phase_time_dict = {}
-        p_array = np.array([trc.stats.slowness / rf_stacking.DEG2KM for trc in channel_data])
-        p_mean = np.mean(p_array)
-        p_std = np.std(p_array)
         min_times = compute_arrival_times(p_mean - p_std, h, k)
         max_times = compute_arrival_times(p_mean + p_std, h, k)
         phase_time_dict['t1'] = sorted(np.array([min_times[0], max_times[0]]))
         phase_time_dict['t2'] = sorted(np.array([min_times[1], max_times[1]]))
         phase_time_dict['t3'] = sorted(np.array([min_times[2], max_times[2]]))
-        rf_plot_utils.plot_hk_solution_point(plt.gca(), k, h, i, phase_time_dict)
+        rf_plot_utils.plot_hk_solution_point(plt.gca(), k, h, idx, phase_time_dict)
     # end for
+
+    # plot preferred solution
+    if(has_preferred_solution and not preferred_solution_plotted):
+        phase_time_dict = {}
+        min_times = compute_arrival_times(p_mean - p_std, hp, kp)
+        max_times = compute_arrival_times(p_mean + p_std, hp, kp)
+        phase_time_dict['t1'] = sorted(np.array([min_times[0], max_times[0]]))
+        phase_time_dict['t2'] = sorted(np.array([min_times[1], max_times[1]]))
+        phase_time_dict['t3'] = sorted(np.array([min_times[2], max_times[2]]))
+        rf_plot_utils.plot_hk_solution_point(plt.gca(), kp, hp, 'p', phase_time_dict)
+    # end if
 
     return fig, soln
 # end func
@@ -276,13 +310,18 @@ CONTEXT_SETTINGS = dict(help_option_names=['-h', '--help'])
               help='Disables default semblance-weighting applied to H-k stacks')
 @click.option('--sort-by', type=click.Choice(['back_azimuth', 'onset']), default='back_azimuth', show_default=True,
               help='Sort traces by baz|onset; default is by baz.')
+@click.option('--preferred-solutions-file', type=click.Path(exists=True, dir_okay=False),
+              help='A text file containing three comma-separated columns listing preferred solution triplets in the '
+                   'form: Net.Sta.Loc, H, k. These are solutions derived by analysts after comparing traditional and '
+                   '2-stage stacking results, including independent data sources. These solutions are simply plotted '
+                   'on top the traditional stacking results and do not impact on any calculations', show_default=True)
 def main(input_file, output_file, network_list='*', station_list='*', merge_stations_file=None, event_mask_folder='',
          relax_sanity_checks=False, apply_simple_quality_filter=False, apply_similarity_filter=False,
          min_slope_ratio=-1, force_dereverberate=None, filter_by_distance=None, filter_by_origin_time=None,
          hk_vp=rf_stacking.DEFAULT_Vp, hk_weights=rf_stacking.DEFAULT_WEIGHTS,
          hk_solution_labels=DEFAULT_HK_SOLN_LABEL, depth_colour_range=(20, 70),
          hk_hpf_freq=None, hk_hpf_after_dereverberation=False, disable_semblance_weighting=False,
-         sort_by='back_azimuth'):
+         sort_by='back_azimuth', preferred_solutions_file=None):
 
     """
     INPUT_FILE : Input RFs in H5 format\n
@@ -294,7 +333,17 @@ def main(input_file, output_file, network_list='*', station_list='*', merge_stat
 
     # load stations to be merged
     merge_info = None
-    if(merge_stations_file is not None): merge_info = rf_reader.MergeInfo(merge_stations_file, input_file, log=log)
+    if(merge_stations_file is not None):
+        try: merge_info = rf_reader.MergeInfo(merge_stations_file, input_file, log=log)
+        except: parallel_abort('Failed to read file: {}. Aborting..'.format(merge_stations_file))
+    # end if
+
+    # load preferred solutions
+    preferred_soln = None
+    if(preferred_solutions_file is not None):
+        try: preferred_soln = rf_stacking.PreferredSolutions(preferred_solutions_file)
+        except: parallel_abort('Failed to read file: {}. Aborting..'.format(preferred_solutions_file))
+    # end if
 
     # check parameter compatibility
     if(relax_sanity_checks and apply_simple_quality_filter):
@@ -753,6 +802,7 @@ def main(input_file, output_file, network_list='*', station_list='*', merge_stat
                                                        semblance_weighted=(not disable_semblance_weighting),
                                                        labelling=hk_solution_labels,
                                                        depth_colour_range=depth_colour_range,
+                                                       preferred_solutions=preferred_soln,
                                                        log=log)
                     hk_soln[nsl] = maxima
                     station_coords[nsl] = (channel_data[0].stats.station_longitude, channel_data[0].stats.station_latitude)

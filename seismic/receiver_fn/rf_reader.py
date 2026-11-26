@@ -12,7 +12,6 @@ from obspyh5 import dataset2trace
 from rf import RFStream
 
 from seismic.misc import print_exception
-from seismic.misc_p import parallel_abort
 from seismic.stream_io import get_obspyh5_index
 from seismic.stream_processing import zne_order
 
@@ -95,13 +94,13 @@ def trim_hdf_keys(hdf_key_list:[str], networks_string:str, stations_string:str) 
 
 class MergeInfo:
     @staticmethod
-    def _validate_nsl(nsl, log=None):
+    def _validate_nsl(nsl):
         net = sta = loc = None
         try:
             net, sta, loc = nsl.split('.')
         except Exception as e:
             print_exception(e)
-            parallel_abort('Invalid triplet: {}. Aborting..'.format(nsl), logger=log)
+            raise ValueError('Invalid triplet: {}. Aborting..'.format(nsl))
         # end try
     # end func
 
@@ -115,12 +114,12 @@ class MergeInfo:
             for line in lines:
                 src, dest = line.split(',')
                 src, dest = src.strip(), dest.strip()
-                for item in (src, dest): MergeInfo._validate_nsl(item, self.log)
+                for item in (src, dest): MergeInfo._validate_nsl(item)
                 self.merge_dict[dest].append(src)
             # end for
         except Exception as e:
             print_exception(e)
-            parallel_abort('Failed to read {}'.format(merge_fn), logger=self.log)
+            raise RuntimeError('Failed to read {}'.format(merge_fn))
         # end try
 
         # ensure all stations listed in merge_stations_file are available
@@ -143,14 +142,14 @@ class MergeInfo:
                 if (not_found is not None): break
             # end for
             if (not_found is not None):
-                parallel_abort('Station {} listed in {} is not available in {}. Aborting..'.
-                               format(not_found, self.merge_fn, rf_file), logger=self.log)
+                raise RuntimeError('Station {} listed in {} is not available in {}. Aborting..'.
+                                   format(not_found, self.merge_fn, rf_file))
             # end if
         # end if
     # end func
 
     def is_merged(self, nsl):
-        MergeInfo._validate_nsl(nsl, self.log)
+        MergeInfo._validate_nsl(nsl)
         result = False
         for k, v in self.merge_dict.items():
             if(nsl in v):
@@ -163,7 +162,7 @@ class MergeInfo:
     # end func
 
     def get_surrogates(self, nsl):
-        MergeInfo._validate_nsl(nsl, self.log)
+        MergeInfo._validate_nsl(nsl)
 
         return self.merge_dict[nsl]
     # end func

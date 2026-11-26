@@ -407,7 +407,7 @@ def plot_hk_solution_point(ax, k, h, idx, phase_time_dict=None):
     xl = ax.get_xlim()
     yl = ax.get_ylim()
 
-    ax.text(k, h, "  %d"%(idx),
+    ax.text(k+0.01, h-0.6, "  {}".format(idx),
             color="#000000", fontsize=10, horizontalalignment='right',
             clip_on=False, rasterized=True)
 
@@ -415,7 +415,7 @@ def plot_hk_solution_point(ax, k, h, idx, phase_time_dict=None):
 
     x = np.mean(np.array(xl))
     x1 = x + (xl[1]-x)*0.55
-    ax.text(x, h, "H{}={:.3f}, k{}={:.3f}".format(idx, h, idx, k),
+    ax.text(x, h+0.5, "$H_{}$={:.3f}, $k_{}$={:.3f}".format(idx, h, idx, k),
             color="#000000", fontsize=12, horizontalalignment='left',
             clip_on=False)
     if(phase_time_dict):
@@ -492,7 +492,7 @@ def plot_k_vp_solution_point(ax, k, Vp, idx):
 
     xl = ax.get_xlim()
     x = np.mean(np.array(ax.get_xlim()))
-    ax.text(x, Vp, r"$\kappa${}={:.3f}, $V_p${}={:.3f}".format(idx, k, idx, Vp),
+    ax.text(x, Vp, r"$\kappa_{}$={:.3f}, $V_p{}$={:.3f}".format(idx, k, idx, Vp),
             color="#000000", fontsize=12, horizontalalignment='left',
             clip_on=False)
 # end func
@@ -506,7 +506,7 @@ def plot_h_estimate(ax, h_grid, stack, H, idx, title=None):
     ax.set_ylabel(r'H = Moho depth (km)', fontsize=14)
 
     x = np.mean(np.array(ax.get_xlim()))
-    ax.text(x, H + 0.5, r"H{}={:.3f}".format(idx, H),
+    ax.text(x, H + 0.5, r"$H_{}$={:.3f}".format(idx, H),
             color="#000000", fontsize=12, horizontalalignment='left',
             clip_on=False)
 
