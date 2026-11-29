@@ -541,6 +541,25 @@ def filter_by_distance(rf_stream, min_dist, max_dist):
     return rf.RFStream(rf_stream_out)
 # end func
 
+def filter_by_origin_time(rf_stream, origin_st, origin_et):
+    """
+    Discard RFs that fall outside the origin time range(origin_st, origin_et)
+    @param rf_stream: RFStream
+    @param origin_st: origin time start
+    @param origin_et: origin time end
+    @return: trimmed RFStream
+    """
+
+    rf_stream_out = []
+    for trc in rf_stream:
+        if(trc.stats.event_time >= origin_st and trc.stats.event_time <= origin_et):
+            rf_stream_out.append(trc)
+        # end if
+    # end for
+
+    return rf.RFStream(rf_stream_out)
+# end func
+
 def get_stackable_stream(cha_stream):
     """
     Returns a stream of traces with the most common length, dropping off discrepant ones

@@ -14,7 +14,11 @@ Revision History:
 
 import os
 from mpi4py import MPI
+import logging
 from logging import Logger
+from seismic.misc import setup_logger
+
+logger = setup_logger(__name__)
 
 class ProgressTracker:
     def __init__(self, output_folder, restart_mode=False):
@@ -57,11 +61,11 @@ class ProgressTracker:
     # end func
 # end class
 
-def parallel_abort(msg: str, logger:Logger=None):
+def parallel_abort(msg: str, user_logger:Logger=None):
     comm = MPI.COMM_WORLD
-    nproc = comm.Get_size()
     rank = comm.Get_rank()
 
-    if(logger is not None): logger.error('Aborting job from rank {}: {}'.format(rank, msg))
+    log = user_logger or logger
+    log.error('Aborting job from rank {}: {}'.format(rank, msg))
     comm.Abort()
 # end func

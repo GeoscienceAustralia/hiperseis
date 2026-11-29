@@ -5,6 +5,7 @@ import logging
 import numpy as np
 from scipy.interpolate import interp1d
 import seismic.receiver_fn.rf_util as rf_util
+from seismic.misc import print_exception
 import rf
 from rf.util import DEG2KM
 from scipy.ndimage import gaussian_filter
@@ -581,3 +582,29 @@ def estimate_H(rfc_stream, k, Vp, h_range=DEFAULT_H_RANGE, root_order=2, num_est
 
     return hlist[:num_estimates], h_grid, stack
 # end func
+
+class PreferredSolutions(dict):
+    def __init__(self, solution_fn, **kwargs):
+        super().__init__(**kwargs)
+        self.solution_fn = solution_fn
+
+        try:
+            lines = open(solution_fn, 'r').readlines()
+            lines = [line.strip() for line in lines]
+            for line in lines:
+                if(not line.strip()): continue
+
+                nsl, H, k = line.split(',')
+                nsl = nsl.strip()
+                H, k = float(H), float(k)
+                net, sta, loc = nsl.split('.')
+
+                self[nsl] = [H, k]
+            # end for
+        except Exception as e:
+            print_exception(e)
+            raise ValueError('Failed to read {}. Each row should contain: Net.Sta.Loc, H, k. Aborting..'. \
+                             format(solution_fn))
+        # end try
+    # end func
+# end class

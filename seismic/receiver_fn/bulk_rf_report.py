@@ -32,6 +32,9 @@ from shutil import rmtree
 from collections import defaultdict
 from seismic.misc import split_list
 from seismic.misc import setup_logger
+from seismic.misc_p import parallel_abort
+from obspy.core import UTCDateTime
+from scipy.interpolate import RegularGridInterpolator
 
 paper_size_A4 = (8.27, 11.69)  # inches
 DEFAULT_HK_SOLN_LABEL = 'global'
@@ -94,7 +97,7 @@ def _rf_layout_A4(fig):
 def _produce_hk_stacking(channel_data, Vp=rf_stacking.DEFAULT_Vp,
                          weighting=rf_stacking.DEFAULT_WEIGHTS,
                          semblance_weighted=True, labelling=DEFAULT_HK_SOLN_LABEL,
-                         depth_colour_range=(20, 70), log=None):
+                         depth_colour_range=(20, 70), preferred_solutions=None, log=None):
     """Helper function to produce H-k stacking figure."""
 
     k_grid, h_grid, hk_stack = rf_stacking.compute_hk_stack(channel_data,
@@ -105,10 +108,12 @@ def _produce_hk_stacking(channel_data, Vp=rf_stacking.DEFAULT_Vp,
                                                             root_order=2,
                                                             semblance_weighted=semblance_weighted)
 
+    net = channel_data[0].stats.network
     sta = channel_data[0].stats.station
     loc = channel_data[0].stats.location
     channel = channel_data[0].stats.channel
     num = len(channel_data)
+    nsl = '.'.join([net, sta, loc])
     slc = '.'.join([sta, loc, channel])
     title = r'{} (traditional H-$\kappa$ stack)'.format(slc)
 
@@ -151,18 +156,50 @@ def _produce_hk_stacking(channel_data, Vp=rf_stacking.DEFAULT_Vp,
 
         return t1, t2, t3
     # end func
+
+    p_array = np.array([trc.stats.slowness / rf_stacking.DEG2KM for trc in channel_data])
+    p_mean = np.mean(p_array)
+    p_std = np.std(p_array)
+
+    hp = kp = None
+    has_preferred_solution = False
+    preferred_solution_plotted = False
+    if(preferred_solutions is not None):
+        if(nsl in preferred_solutions.keys()):
+            hp, kp = preferred_solutions[nsl]
+            has_preferred_solution = True
+        # end if
+    # end if
+
+    # plot computed solutions
     for i, (k, h) in enumerate(soln):
+        idx = i
+        if(has_preferred_solution):
+            if(np.allclose(h, hp, atol=1e-3) and np.allclose(k, kp, atol=1e-3)):
+                preferred_solution_plotted = True
+                idx = 'p'
+            # end if
+        # end if
+
         phase_time_dict = {}
-        p_array = np.array([trc.stats.slowness / rf_stacking.DEG2KM for trc in channel_data])
-        p_mean = np.mean(p_array)
-        p_std = np.std(p_array)
         min_times = compute_arrival_times(p_mean - p_std, h, k)
         max_times = compute_arrival_times(p_mean + p_std, h, k)
         phase_time_dict['t1'] = sorted(np.array([min_times[0], max_times[0]]))
         phase_time_dict['t2'] = sorted(np.array([min_times[1], max_times[1]]))
         phase_time_dict['t3'] = sorted(np.array([min_times[2], max_times[2]]))
-        rf_plot_utils.plot_hk_solution_point(plt.gca(), k, h, i, phase_time_dict)
+        rf_plot_utils.plot_hk_solution_point(plt.gca(), k, h, idx, phase_time_dict)
     # end for
+
+    # plot preferred solution
+    if(has_preferred_solution and not preferred_solution_plotted):
+        phase_time_dict = {}
+        min_times = compute_arrival_times(p_mean - p_std, hp, kp)
+        max_times = compute_arrival_times(p_mean + p_std, hp, kp)
+        phase_time_dict['t1'] = sorted(np.array([min_times[0], max_times[0]]))
+        phase_time_dict['t2'] = sorted(np.array([min_times[1], max_times[1]]))
+        phase_time_dict['t3'] = sorted(np.array([min_times[2], max_times[2]]))
+        rf_plot_utils.plot_hk_solution_point(plt.gca(), kp, hp, 'p', phase_time_dict)
+    # end if
 
     return fig, soln
 # end func
@@ -250,6 +287,10 @@ CONTEXT_SETTINGS = dict(help_option_names=['-h', '--help'])
               help='RFs for particular stations can be restricted to a given range of angular distance. Parameters '
                    'are specified as a space-separated triplet: station-name min-dist max-dist. Note that this '
                    'parameter can be repeated for multiple stations')
+@click.option('--filter-by-origin-time', default=None, type=(str, str, str), show_default=False, multiple=True,
+              help='RFs for particular stations can be restricted to a given range of origin times. Parameters '
+                   'are specified as a space-separated triplet: station-name start-time end-time, '
+                   'e.g. BK24 2024-01-01 2024-06-01. Note that this parameter can be repeated for multiple stations')
 @click.option('--hk-vp', type=float, default=rf_stacking.DEFAULT_Vp, show_default=True,
               help='Value to use for Vp (crustal P-wave velocity [km/s]) for H-k stacking')
 @click.option('--hk-weights', type=(float, float, float), default=(0.5, 0.4, 0.1), show_default=True,
@@ -270,13 +311,18 @@ CONTEXT_SETTINGS = dict(help_option_names=['-h', '--help'])
               help='Disables default semblance-weighting applied to H-k stacks')
 @click.option('--sort-by', type=click.Choice(['back_azimuth', 'onset']), default='back_azimuth', show_default=True,
               help='Sort traces by baz|onset; default is by baz.')
+@click.option('--preferred-solutions-file', type=click.Path(exists=True, dir_okay=False),
+              help='A text file containing three comma-separated columns listing preferred solution triplets in the '
+                   'form: Net.Sta.Loc, H, k. These are solutions derived by analysts after comparing traditional and '
+                   '2-stage stacking results, including independent data sources. These solutions are simply plotted '
+                   'on top the traditional stacking results and do not impact on any calculations', show_default=True)
 def main(input_file, output_file, network_list='*', station_list='*', merge_stations_file=None, event_mask_folder='',
          relax_sanity_checks=False, apply_simple_quality_filter=False, apply_similarity_filter=False,
-         min_slope_ratio=-1, force_dereverberate=None, filter_by_distance=None,
+         min_slope_ratio=-1, force_dereverberate=None, filter_by_distance=None, filter_by_origin_time=None,
          hk_vp=rf_stacking.DEFAULT_Vp, hk_weights=rf_stacking.DEFAULT_WEIGHTS,
          hk_solution_labels=DEFAULT_HK_SOLN_LABEL, depth_colour_range=(20, 70),
          hk_hpf_freq=None, hk_hpf_after_dereverberation=False, disable_semblance_weighting=False,
-         sort_by='back_azimuth'):
+         sort_by='back_azimuth', preferred_solutions_file=None):
 
     """
     INPUT_FILE : Input RFs in H5 format\n
@@ -288,7 +334,17 @@ def main(input_file, output_file, network_list='*', station_list='*', merge_stat
 
     # load stations to be merged
     merge_info = None
-    if(merge_stations_file is not None): merge_info = rf_reader.MergeInfo(merge_stations_file, input_file, log=log)
+    if(merge_stations_file is not None):
+        try: merge_info = rf_reader.MergeInfo(merge_stations_file, input_file, log=log)
+        except: parallel_abort('Failed to read file: {}. Aborting..'.format(merge_stations_file))
+    # end if
+
+    # load preferred solutions
+    preferred_soln = None
+    if(preferred_solutions_file is not None):
+        try: preferred_soln = rf_stacking.PreferredSolutions(preferred_solutions_file)
+        except: parallel_abort('Failed to read file: {}. Aborting..'.format(preferred_solutions_file))
+    # end if
 
     # check parameter compatibility
     if(relax_sanity_checks and apply_simple_quality_filter):
@@ -304,6 +360,7 @@ def main(input_file, output_file, network_list='*', station_list='*', merge_stat
     tempdir = None
     fd_sta_list = []
     filter_by_distance_dict = defaultdict(list)
+    filter_by_otime_dict = defaultdict(list)
     if(rank == 0):
         # retrieve all available hdf_keys
         proc_hdfkeys = get_obspyh5_index(input_file, seeds_only=True)
@@ -321,24 +378,42 @@ def main(input_file, output_file, network_list='*', station_list='*', merge_stat
             # end for
             return matches_found
         # end func
+
         # parse --force-dereverberate
         if(force_dereverberate is not None):
             fd_sta_list = re.findall('\S+', force_dereverberate)
-            assert len(fd_sta_list), 'Invalid station list for triggering forced dereverberation. Aborting..'
+            if(len(fd_sta_list) == 0): parallel_abort('Invalid station list for triggering forced dereverberation. '
+                                                      'Aborting..')
             for fd_sta in fd_sta_list:
                 matches_found = match_stations(fd_sta, proc_hdfkeys)
-                if(len(matches_found) == 0): assert 0, 'Station {} not found. Aborting..'.format(fd_sta)
+                if(len(matches_found) == 0): parallel_abort('Station {} not found. Aborting..'.format(fd_sta))
             # end for
         # end if
+
         # parse --filter-by-distance
         if(filter_by_distance is not None):
             for row in filter_by_distance:
                 fd_sta, min_dist, max_dist = row
                 matches_found = match_stations(fd_sta, proc_hdfkeys)
-                if(len(matches_found) == 0): assert 0, 'Station {} not found. Aborting..'.format(fd_sta)
-                if(min_dist > max_dist): assert 0, 'Invalid parameters for station {}: min_dist > max_dist ' \
-                                                   'Aborting..'.format(fd_sta)
+                if(len(matches_found) == 0): parallel_abort('Station {} not found. Aborting..'.format(fd_sta))
+                if(min_dist > max_dist): parallel_abort('Invalid parameters for station {}: min_dist > max_dist. '
+                                                        'Aborting..'.format(fd_sta))
                 filter_by_distance_dict[fd_sta] = [min_dist, max_dist]
+            # end for
+        # end if
+
+        # parse --filter-by-origin-time
+        if(filter_by_origin_time is not None):
+            for row in filter_by_origin_time:
+                ft_sta, origin_st, origin_et = row
+                origin_st = UTCDateTime(origin_st)
+                origin_et = UTCDateTime(origin_et)
+                matches_found = match_stations(ft_sta, proc_hdfkeys)
+                if(len(matches_found) == 0): parallel_abort('Station {} not found. Aborting..'.format(ft_sta))
+                if(origin_st > origin_et): parallel_abort('Invalid parameters for station {}: '
+                                                          'origin-start-time > origin-end-time. '
+                                                          'Aborting..'.format(ft_sta))
+                filter_by_otime_dict[ft_sta] = [origin_st, origin_et]
             # end for
         # end if
 
@@ -357,6 +432,7 @@ def main(input_file, output_file, network_list='*', station_list='*', merge_stat
     proc_hdfkeys = comm.bcast(proc_hdfkeys, root=0)
     fd_sta_list = comm.bcast(fd_sta_list, root=0)
     filter_by_distance_dict = comm.bcast(filter_by_distance_dict, root=0)
+    filter_by_otime_dict = comm.bcast(filter_by_otime_dict, root=0)
 
     pbar = tqdm.tqdm(total=len(proc_hdfkeys[rank]))
 
@@ -529,6 +605,23 @@ def main(input_file, output_file, network_list='*', station_list='*', merge_stat
                 # end if
 
                 ###############################################################################
+                # Restrict RFs by origin-times if specified
+                ###############################################################################
+                if st in filter_by_otime_dict.keys():
+                    origin_st, origin_et = filter_by_otime_dict[st]
+
+                    before = len(rf_stream)
+                    rf_stream = rf_util.filter_by_origin_time(rf_stream, origin_st, origin_et)
+                    after = len(rf_stream)
+                    log.info('{}: ({}/{}) traces dropped using event origin time filter..'.format(nsl,
+                                                                                                  before-after,
+                                                                                                  before))
+                    if(after == 0):
+                        log.warning("Filter-by-origin-time has removed all traces for {}.".format(nsl))
+                    # end if
+                # end if
+
+                ###############################################################################
                 # Apply amplitude filter
                 ###############################################################################
                 if apply_simple_quality_filter:
@@ -627,7 +720,8 @@ def main(input_file, output_file, network_list='*', station_list='*', merge_stat
                     [tr for tr in rf_stream_raw if tr.stats.event_id in events]).sort([sort_by])
                 t_stream = rf.RFStream(
                     [tr for tr in transverse_data if tr.stats.event_id in events]).sort([sort_by])
-                assert len(t_stream) == num_traces or not t_stream
+                if (len(t_stream) == num_traces or not t_stream): pass
+                else: parallel_abort("Number of R and T traces don't match for station: {}. Aborting..")
 
                 ############################################
                 # Plot psd
@@ -709,6 +803,7 @@ def main(input_file, output_file, network_list='*', station_list='*', merge_stat
                                                        semblance_weighted=(not disable_semblance_weighting),
                                                        labelling=hk_solution_labels,
                                                        depth_colour_range=depth_colour_range,
+                                                       preferred_solutions=preferred_soln,
                                                        log=log)
                     hk_soln[nsl] = maxima
                     station_coords[nsl] = (channel_data[0].stats.station_longitude, channel_data[0].stats.station_latitude)
@@ -729,18 +824,40 @@ def main(input_file, output_file, network_list='*', station_list='*', merge_stat
                     # estimate k and Vp
                     result = rf_stacking.estimate_k_vp(rf_stream)
                     if(result is not None):
-                        soln, k_grid, vp_grid, stack, ntraces_used = result
-                        rf_plot_utils.plot_k_vp_stack(axes[0], k_grid, vp_grid, stack, num=ntraces_used)
+                        soln, k_grid, vp_grid, k_vp_stack, ntraces_used = result
+                        rf_plot_utils.plot_k_vp_stack(axes[0], k_grid, vp_grid, k_vp_stack, num=ntraces_used)
 
                         soln_list = []
-                        for idx, (k, Vp) in enumerate(soln):
+                        idx = 0
+                        for (k, Vp) in soln:
                             rf_plot_utils.plot_k_vp_solution_point(axes[0], k, Vp, idx)
 
-                            hlist, h_grid, stack = rf_stacking.estimate_H(rf_stream, k, Vp, num_estimates=1)
+                            hlist, h_grid, h_stack = rf_stacking.estimate_H(rf_stream, k, Vp, num_estimates=1)
                             if(len(hlist)):
-                                rf_plot_utils.plot_h_estimate(axes[1], h_grid, stack, hlist[0], idx)
+                                rf_plot_utils.plot_h_estimate(axes[1], h_grid, h_stack, hlist[0], idx)
                                 soln_list.append([k, Vp, hlist[0]])
                             # end if
+                            idx += 1
+                        # end for
+
+                        # plot estimates for a number of example Vp
+                        eVp_list = [6.2, 6.5, 6.8]
+
+                        k_g_1d = k_grid[0, :]
+                        vp_g_1d = vp_grid[:, 0]
+                        interp = RegularGridInterpolator((vp_g_1d, k_g_1d), k_vp_stack, method="linear")
+                        for eVp in eVp_list:
+                            qpoints = np.array([np.ones(k_g_1d.shape)*eVp, k_g_1d]).T
+                            ek = k_g_1d[np.argmax(interp(qpoints))]
+
+                            rf_plot_utils.plot_k_vp_solution_point(axes[0], ek, eVp, idx, alpha=0.4)
+
+                            hlist, h_grid, h_stack = rf_stacking.estimate_H(rf_stream, ek, eVp, num_estimates=1)
+                            if (len(hlist)):
+                                rf_plot_utils.plot_h_estimate(axes[1], h_grid, h_stack, hlist[0], idx, alpha=0.4)
+                                soln_list.append([ek, eVp, hlist[0]])
+                            # end if
+                            idx += 1
                         # end for
 
                         k_vp_h_soln[nsl] = list(itertools.chain.from_iterable(soln_list)) # k0, Vp0, H0, k1, Vp1, H1 ...
@@ -810,7 +927,9 @@ def main(input_file, output_file, network_list='*', station_list='*', merge_stat
                                                      [station_coords, sediment_station_coords],
                                                      [os.path.splitext(output_file)[0] + '.csv',
                                                       os.path.splitext(output_file)[0] + '.sed.csv'])):
-            assert len(result_hk) == len(result_coords)
+            if(len(result_hk) != len(result_coords)):
+                parallel_abort("Number of H-k results and station coordinates don't match. Aborting..")
+            # end if
 
             if(len(result_hk) == 0): continue
 
@@ -823,7 +942,7 @@ def main(input_file, output_file, network_list='*', station_list='*', merge_stat
 
             df = pd.DataFrame.from_dict(result_hk, orient='index')
             colnames = [('k{}'.format(i), 'H{}'.format(i)) for i in range((len(df.columns) - 2)//2)]
-            colnames = ['Longitude', 'Latitude'] + list(itertools.chain.from_iterable(colnames))
+            colnames = ['Lon', 'Lat'] + list(itertools.chain.from_iterable(colnames))
             df.columns = colnames
             df.index.name = 'Station'
 
@@ -839,17 +958,17 @@ def main(input_file, output_file, network_list='*', station_list='*', merge_stat
 
                 # Append ntraces, delayed, dereverberated
                 df['ntraces'] = df.index.map(ntraces_dict)
-                df['is_delayed'] = df.index.map(delayed_dict)
-                df['has_reverb'] = df.index.map(dereverberated_dict)
+                df['delayed'] = df.index.map(delayed_dict)
+                df['reverb'] = df.index.map(dereverberated_dict)
             # end if
 
             # write formatted csv file (not currently supported by pandas)
             hcolnames = ['Station'] + list(df.columns)
 
-            hformatter = '{:>15s}, ' + ', '.join(['{:>12s}']*len(hcolnames[1:])) + '\n'
-            lineformatter = '{:>15s}, ' + ', '.join(['{:>12.3f}']*len(hcolnames[1:-3])) + \
-                            ', {:>12}, ' + \
-                            ', '.join(["{!s:>12}"]*2) + '\n'
+            hformatter = '{:>12s}, ' + ', '.join(['{:>8s}']*len(hcolnames[1:])) + '\n'
+            lineformatter = '{:>12s}, ' + ', '.join(['{:>8.3f}']*len(hcolnames[1:-3])) + \
+                            ', {:>8}, ' + \
+                            ', '.join(["{!s:>8}"]*2) + '\n'
 
             header = hformatter.format(*hcolnames)
             with open(fname, 'w+') as fh:
