@@ -24,12 +24,12 @@ import pyasdf
 from mpi4py import MPI
 from obspy import read
 from obspy.core.inventory import read_inventory
-from obspy.core import Stream
+from obspy.core import Stream, UTCDateTime
 from ordered_set import OrderedSet as set
 from tqdm import tqdm
-from seismic.misc import split_list
+from seismic.misc import split_list, print_exception, recursive_glob
 from seismic.ASDFdatabase.utils import cleanse_inventory
-from seismic.misc import recursive_glob
+from seismic.misc_p import parallel_abort
 
 def make_ASDF_tag(tr, tag):
     # def make_ASDF_tag(ri, tag):
@@ -62,12 +62,18 @@ BUFFER_LENGTH = 2000
                                                                 "interval exceeds this threshold")
 @click.option('--ntraces-per-file', type=int, default=600, help="Maximum number of traces per file; if exceeded, the "
                                                                  "file is ignored.")
+@click.option('--start-time', type=str, default=None, show_default=True,
+              help='Start datetime in ISO 8601 format, e.g. "2009-06-16T03:42:00". '
+                   'If empty, will be inferred from the inventory file.')
+@click.option('--end-time', type=str, default=None, show_default=True,
+              help='End datetime in ISO 8601 format, e.g. "2011-04-01T23:18:49". '
+                   'If empty, will be inferred from the inventory file.')
 @click.option('--dry-run', default=False, is_flag=True, show_default=True,
               help="Dry run only reports stations that were not found in the stationXML files, for "
                    "which waveform data exists")
 def process(input_folder, inventory_folder, output_file_name, file_pattern,
             channels_to_extract, min_length_sec, merge_threshold,
-            ntraces_per_file, dry_run):
+            ntraces_per_file, start_time, end_time, dry_run):
     """
     INPUT_FOLDER: Path to input folder containing miniseed files \n
     INVENTORY_FOLDER: Path to folder containing FDSNStationXML inventories containing
@@ -117,14 +123,29 @@ def process(input_folder, inventory_folder, output_file_name, file_pattern,
         # end for
     # end func
 
-    # process channels-to-extract
-    if(channels_to_extract is not None):
-        channels_to_extract = set([item.strip().upper() for item in channels_to_extract.split()])
-    # end if
-
     comm = MPI.COMM_WORLD
     nproc = comm.Get_size()
     rank = comm.Get_rank()
+    restrict_by_time = False
+    try:
+        # process start- and end-times
+        if (start_time is not None): start_time = UTCDateTime(start_time).timestamp
+        if (end_time is not None): end_time = UTCDateTime(end_time).timestamp
+
+        if(start_time and not end_time) or (end_time and not start_time):
+            raise RuntimeError('Both start- and end-times must be specified')
+        elif(start_time and end_time):
+            restrict_by_time = True
+        # end if
+
+        # process channels-to-extract
+        if (channels_to_extract is not None):
+            channels_to_extract = set([item.strip().upper() for item in channels_to_extract.split()])
+        # end if
+    except Exception as e:
+        print_exception(e)
+        parallel_abort('Failed to parse parameters with error: {}'.format(e))
+    # end try
 
     files = None
     my_files = None
@@ -197,53 +218,68 @@ def process(input_folder, inventory_folder, output_file_name, file_pattern,
         # end for
     # end if
 
-    if(dry_run):
-        # nothing more to do
-        return
-    # end if
-
-    myfiles = comm.scatter(my_files, root=0)
+    my_files = comm.scatter(my_files, root=0)
     ustationInv = comm.bcast(ustationInv, root=0)
 
-    # Extract trace-count-lists in parallel
-    mytrccountlist = np.zeros(len(myfiles))
-    for ifile, file in enumerate(tqdm(myfiles, desc='Rank: {}'.format(rank))):
+    # Filter out files that fall outside the requested timespan and
+    # extract trace-count-lists in parallel
+    mytrccountdict= {}
+    for file in tqdm(my_files, desc='Rank: {}'.format(rank)):
         try:
             st = read(file, headonly=True)
-            mytrccountlist[ifile] = len(st)
-            # end if
+
+            if(restrict_by_time):
+                if not any(tr.stats.starttime <= end_time and tr.stats.endtime >= start_time for tr in st):
+                    continue
+                # end if
+            # end for
+
+            mytrccountdict[file] = len(st)
         except Exception as e:
             print(e)
         # end try
     # end for
+    print('Rank: {}: Dropping {}/{} files..'.format(rank, len(my_files) - len(mytrccountdict), len(my_files)))
 
-    trccountlist = comm.gather(mytrccountlist, root=0)
-
+    trccountdict = comm.gather(mytrccountdict, root=0)
     if (rank == 0):
-        trccountlist = np.array([item for sublist in trccountlist for item in sublist])
+        trimmed_files = []
+        trccounts = []
+        for rankdict in trccountdict:
+            for k,v in rankdict.items():
+                trimmed_files.append(k)
+                trccounts.append(v)
+            # end for
+        # end for
+        trccounts = np.array(trccounts)
 
         # Some mseed files can be problematic in terms of having way too many traces --
         # e.g. 250k+ traces, each a couple of samples long, for a day mseed file. We
         # need to blacklist them and exclude them from the ASDF file.
         print(('Blacklisted %d files out of %d files; ' \
-               'average trace-count %f, std: %f' % (np.sum(trccountlist > ntraces_per_file),
-                                                    len(trccountlist),
-                                                    np.mean(trccountlist),
-                                                    np.std(trccountlist))))
+               'average trace-count %f, std: %f' % (np.sum(trccounts > ntraces_per_file),
+                                                    len(trccounts),
+                                                    np.mean(trccounts),
+                                                    np.std(trccounts))))
         f = open(str(os.path.splitext(output_file_name)[0] + '.trccount.txt'), 'w+')
-        for i in range(len(files)):
-            f.write('%s\t%d\n' % (files[i], trccountlist[i]))
+        for i in range(len(trimmed_files)):
+            f.write('%s\t%d\n' % (trimmed_files[i], trccounts[i]))
         # end for
         f.close()
+
+        if (dry_run):
+            # nothing more to do
+            return
+        # end if
 
         if (os.path.exists(output_file_name)): os.remove(output_file_name)
         ds = pyasdf.ASDFDataSet(output_file_name, compression='gzip-3', mpi=False)
 
         ostream = Stream()
         netsta_set = set()
-        for ifile, file in enumerate(tqdm(files, desc='Rank: {}'.format(rank))):
+        for ifile, file in enumerate(tqdm(trimmed_files, desc='Rank: {}'.format(rank))):
             st = []
-            if (trccountlist[ifile] > ntraces_per_file):
+            if (trccounts[ifile] > ntraces_per_file):
                 continue
             else:
                 try:

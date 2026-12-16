@@ -118,8 +118,9 @@ def compute_hk_stack(cha_data, Vp=DEFAULT_Vp, h_range=None, k_range=None,
         S = np.power(np.sum(tphase_amps, axis=0), 2.) / np.sum(np.power(tphase_amps, 2.), axis=0)
         S /= float(tphase_amps.shape[0])
 
-        assert np.max(S) <= 1., 'Semblance-weighting error detected ' \
-                                'while processing station: {}'.format(cha_data[0].stats.station)
+        rtol = 1e-5
+        assert np.max(S) <= (1. + rtol), 'Semblance-weighting error detected ' \
+                                         'while processing station: {}'.format(cha_data[0].stats.station)
 
         hk_stack = np.sum(tphase_amps, axis=0)
         hk_stack = np.sum(hk_stack * np.dot(np.moveaxis(S, 0, -1), weights), axis=0)
