@@ -309,6 +309,24 @@ mpirun -np NUM_PROCS python bulk_rf_report.py OA_rf.h5 OA_rf_report.pdf \
 --hk-hpf-freq 0.1 --min-slope-ratio 5 --station-list 'CJ27 BV22'
 ```
 
+### Reviewing a station one page at a time
+
+Run `python -m seismic.receiver_fn.rf_handpick_tool --page-size 30` from the
+repository root with an interactive Matplotlib backend and Tk available.
+Choose the quality-filtered HDF5 file and an output directory. Use a new
+directory to avoid replacing previous event masks.
+
+The page size is a positive number of traces (default 50). The tool applies
+the amplitude screen and the plot's common-length filter before splitting
+the station into pages, in back-azimuth order. The stack above the rows
+summarizes the current page.
+
+* Drag a rectangle across rows to toggle them. Selected rows turn red.
+* **Page Down** or closing the plot advances. **Page Up** returns to the
+  previous page with the selections intact.
+* Advance from the final page to write the station's selected event IDs to
+  `NET.STA.CHA_event_mask.txt` and continue to the next station.
+
 ### Analysing RFs using Vespagrams
 
 Vespagrams are images of receiver functions ordered by distance or slowness. The character (shape) of the conversion
