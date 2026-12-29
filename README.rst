@@ -60,6 +60,8 @@ Setup Guide
 
 3. To use HiPerSeis in the checked out location, you will need to add the root HiPerSeis folder to your PYTHONPATH variable. For example, if you checked out HiPerSeis to the folder `dev/hiperseis` relative to your home directory, then in a `bash` shell you need to execute the following shell command: ``export PYTHONPATH=$HOME/dev/hiperseis``.  This needs to be done for each command shell session, or added to ``.bashrc`` or its equivalent.
 
+For the optional ak135 ellipticity correction, see the `standalone build and reference tests <setup_scripts/README.md#building-the-optional-ak135-ellipticity-correction>`_ for the submodule on your branch.
+
 Third Party Library Dependencies
 ================================
 
